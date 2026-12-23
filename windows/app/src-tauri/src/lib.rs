@@ -262,6 +262,15 @@ fn set_window_theme(app: AppHandle, state: State<AppState>, theme: String) -> St
     state.effect.lock().map(|e| e.to_string()).unwrap_or_default()
 }
 
+/// Brings the window that is already open to the front, out of the taskbar if it was minimized.
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 pub fn run() {
     let env = Env::detect();
     let root = dirs::data_local_dir().unwrap_or_else(|| env.home.clone()).join("Room");
@@ -271,17 +280,19 @@ pub fn run() {
     let mut scorer = Scorer::new(std::fs::read_to_string(paths.model()).ok().and_then(|t| serde_json::from_str(&t).ok()));
     let history = DecisionLog::new(paths.decisions()).load();
     if !history.is_empty() { scorer.retrain(&history); }
-    {
-        let vault = Vault::new(paths.vault());
-        vault.migrate_from(&paths.legacy_vault());
-        vault.purge_expired(now());
-    }
 
     tauri::Builder::default()
+        // Must come first. If Room is already open, the second copy tells the first to come forward and exits here,
+        // before it makes a window or touches the vault.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { env, paths, candidates: Mutex::new(vec![]), scorer: Mutex::new(scorer), busy: Mutex::new(false), effect: Mutex::new("none"), map_job: Mutex::new(None) })
         .setup(|app| {
             let state = app.state::<AppState>();
+            // Only the one running copy does the vault's housekeeping.
+            let vault = Vault::new(state.paths.vault());
+            vault.migrate_from(&state.paths.legacy_vault());
+            vault.purge_expired(now());
             let saved = Settings::load(&state.paths.settings()).appearance;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_theme(parse_theme(&saved));
